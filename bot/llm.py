@@ -845,8 +845,11 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 answer = _NOT_WRITTEN if claimed else answer.rstrip() + "\n\n" + _FOOD_NOT_LOGGED
                 messages[-1]["content"] = answer
             if receipts:
-                answer = answer.rstrip() + "\n\n" + "\n".join(receipts + ([day_line] if day_line else []))
+                # Модель копирует квитанции из прошлых ответов с выдуманными числами: свои строки-квитанции убираем.
+                # В историю уходит ответ модели без квитанций, иначе она их имитирует снова.
                 messages[-1]["content"] = answer
+                body = re.sub(r"(?m)^\s*(?:Запись в журнале #|Вода #|По записям:).*\n?", "", answer).rstrip()
+                answer = body + "\n\n" + "\n".join(receipts + ([day_line] if day_line else []))
             if nudge is not None:
                 messages = [m for m in messages if m is not nudge]
             return answer, messages
@@ -1199,7 +1202,7 @@ if __name__ == "__main__":
                 text, msgs = await run_loop(session, [{"role": "user", "content": "хлеб"}], [{"type": "function"}],
                                              PROVIDERS, lambda n, a: food_res)
                 assert text == "Записал хлеб.\n\nЗапись в журнале #479: Хлеб 126 ккал.\nПо записям: съедено 126 / Б 4.", text
-                assert msgs[-1]["content"] == text, msgs[-1]
+                assert msgs[-1]["content"] == "Записал хлеб.", msgs[-1]  # квитанции в историю не идут
             print("OK: 6e) после log_food к ответу добавлены #id, ккал и итог дня из базы")
 
             # --- 6f. отчёт о съеденном без log_food: любая формулировка «готово» ловится по состоянию хода ---
