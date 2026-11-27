@@ -865,7 +865,7 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 continue
             if key in logged_food:
                 # Модель после успешной записи забыла о ней и шлёт ту же запись снова (дубль в журнале)
-                log.warning("повтор log_food с теми же аргументами в одном ходе подавлен")
+                log.warning("повтор %s с теми же аргументами в одном ходе подавлен", key[0])
                 results.append(logged_food[key])
                 continue
             results.append(await _run_one(call, dispatch))
@@ -879,11 +879,11 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 failed[key] = err
             elif err is None and args is not None and _is_write(name, args):
                 wrote = True
-                if name == "log_food" and (args.get("action") or "add") == "add":
-                    food_wrote = True
+                if name in ("log_food", "log_water") and (args.get("action") or "add") == "add":
+                    food_wrote = food_wrote or name == "log_food"
                     logged_food[key] = json.dumps({
-                        "already_logged": True, "note": "Этот приём пищи уже записан в этом ходе, повтор не выполнен. "
-                        "Не вызывай log_food снова: ответь человеку."}, ensure_ascii=False)
+                        "already_logged": True, "note": "Эта запись уже сделана в этом ходе, повтор не выполнен. "
+                        f"Не вызывай {name} снова: ответь человеку."}, ensure_ascii=False)
                 line, day = _receipt(name, args, results[-1])
                 if line:
                     receipts.append(line)
@@ -894,6 +894,9 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 "tool_call_id": call["id"],
                 "content": result,
             })
+        if food_wrote and nudge is not None:
+            # «В этом ходе нет записи» уже неправда: модель, видя её, повторяет все записи заново
+            messages = [m for m in messages if m is not nudge]
 
     # Текст при tool_calls — предварительный: он написан ДО результатов
     # последней проверки. Выдавать его как итог (например, «это плато»)
