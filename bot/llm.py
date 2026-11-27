@@ -785,6 +785,7 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
     empty_retried = False  # один повтор пустого ответа, отдельно от nudge
     receipts: list[str] = []
     day_line = None
+    water_day = None
     started = time.monotonic()
 
     for i in range(max_iters):
@@ -849,6 +850,8 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 # В историю уходит ответ модели без квитанций, иначе она их имитирует снова.
                 messages[-1]["content"] = answer
                 body = re.sub(r"(?m)^\s*(?:Запись в журнале #|Вода #|По записям:).*\n?", "", answer).rstrip()
+                if day_line and water_day:
+                    day_line = re.sub(r"Записано воды [\d.]+ / [\d.]+ л", f"Записано воды {water_day} л", day_line)
                 answer = body + "\n\n" + "\n".join(receipts + ([day_line] if day_line else []))
             if nudge is not None:
                 messages = [m for m in messages if m is not nudge]
@@ -891,6 +894,8 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 if line:
                     receipts.append(line)
                 day_line = day or day_line
+                if name == "log_water" and line and (w := re.search(r"за день ([\d.]+ / [\d.]+) л", line)):
+                    water_day = w[1]  # итог дня из log_food считался до этой воды
         for call, result in zip(tool_calls, results, strict=True):
             messages.append({
                 "role": "tool",
