@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import sys
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -3503,17 +3504,6 @@ def test_strip_stubs_mangled_marker():
     assert main._strip_stubs(mangled) == "Сон записан.\n\nГотово"
     assert main._strip_stubs(main._PANEL_STUB) == ""
 
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            check(name[5:], fn)
-    print(f"\n{len(PASSED)} прошло, {len(FAILED)} упало")
-    for name, err in FAILED:
-        print(f"  {name}: {err}")
-    sys.exit(1 if FAILED else 0)
-
-
 def test_calc_unknown_sex_boer_protein_manual_target_partial_day():
     """Без пола - средняя константа Mifflin; без состава - белок от оценки Boer;
     шаги сегодняшнего дня не входят в среднее."""
@@ -3542,11 +3532,13 @@ def test_calc_unknown_sex_boer_protein_manual_target_partial_day():
         _water_rows(7806)
 
 
-def test_import_tcx_local_time_and_scale_formats(tmp_path):
+def test_import_tcx_local_time_and_scale_formats():
     """tcx: UTC переводится в пояс человека, битый xml пропускается;
     весы: ячейка-datetime читается, чужой заголовок - ошибка, а не «добавлено 0»."""
     from datetime import datetime as _dt
+    import tempfile
     from health_core.ingest import scale, tcx
+    tmp_path = Path(tempfile.mkdtemp())
     _water_user(7807)
     conn = connect()
     try:
@@ -3577,3 +3569,14 @@ def test_import_tcx_local_time_and_scale_formats(tmp_path):
         conn.commit()
         conn.close()
         _water_rows(7807)
+        shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            check(name[5:], fn)
+    print(f"\n{len(PASSED)} прошло, {len(FAILED)} упало")
+    for name, err in FAILED:
+        print(f"  {name}: {err}")
+    sys.exit(1 if FAILED else 0)
