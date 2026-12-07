@@ -2928,7 +2928,7 @@ def test_history_archive_failure_and_summary_insert_failure_preserve_messages():
     with tempfile.TemporaryDirectory() as tmp, patch.object(db,'DB_PATH',Path(tmp)/'health.db'):
         conn=db.connect()
         migrate(conn)
-        for i in range(30):
+        for i in range(200):  # больше любого history_window из config.yaml
             history.append(conn,'123',{'role':'user','content':str(i)})
         before=conn.execute('SELECT rowid,content FROM chat_history ORDER BY rowid').fetchall()
         model=AsyncMock(return_value={'content':'summary'})
