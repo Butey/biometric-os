@@ -4,6 +4,9 @@ Description=Health notify: export_backup (админам)
 OnFailure=health-alert@%n.service
 
 [Service]
+User=health
+Group=health
+UMask=0077
 Type=oneshot
 WorkingDirectory=/opt/webapps/health_agent_system
 ExecStart=/opt/webapps/health_agent_system/.venv/bin/python scripts/notify.py scripts/export_backup.py --admins

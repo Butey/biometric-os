@@ -24,6 +24,9 @@ Wants=network-online.target
 OnFailure=health-alert@%n.service
 
 [Service]
+User=health
+Group=health
+UMask=0077
 Type=simple
 Restart=on-failure
 RestartSec=10
@@ -35,7 +38,7 @@ Environment=PYTHONUNBUFFERED=1
 # Панель поднимает только health-admin.service: иначе бот, стартовав раньше,
 # занимает 8765 сам, и health-admin падает в цикле с EADDRINUSE.
 Environment=HEALTH_ADMIN_AUTOSTART=0
-ExecStopPost=-/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || systemctl start --no-block health-alert@%n.service'
+ExecStopPost=-+/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || systemctl start --no-block health-alert@%n.service'
 
 # Бот работает из каталога проекта: персона,
 # config.yaml, Knowledge/ и код читаются отсюда, и правка файла сразу боевая.

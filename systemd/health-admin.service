@@ -32,6 +32,9 @@ After=network.target
 OnFailure=health-alert@%n.service
 
 [Service]
+User=health
+Group=health
+UMask=0077
 Type=simple
 Restart=on-failure
 RestartSec=10
@@ -39,7 +42,7 @@ RestartSec=10
 # User= не указывается: юнит системный, исполняется от root.
 
 EnvironmentFile=/opt/webapps/health_agent_system/.env
-ExecStopPost=-/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || systemctl start --no-block health-alert@%n.service'
+ExecStopPost=-+/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || systemctl start --no-block health-alert@%n.service'
 
 # ЗАМЕНИТЬ на реальный путь клона репозитория на VPS (тот же PROJECT_DIR,
 # что передавался в install.sh) — admin/ и plugin/ находятся в проекте,
