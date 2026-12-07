@@ -332,6 +332,25 @@ def test_allowlist():
     os.environ["TELEGRAM_ALLOWED_USERS"] = "111,222"
 
 
+def test_group_chat_is_ignored():
+    """В группе бот молчит и не заводит заявку на доступ."""
+    from types import SimpleNamespace
+    answers = []
+
+    async def _answer(text, **kw):
+        answers.append(text)
+
+    msg = SimpleNamespace(chat=SimpleNamespace(type="group", id=-100),
+                          from_user=SimpleNamespace(id=900077, username="x", full_name="X"),
+                          text="съел 2 яйца", answer=_answer)
+    asyncio.run(main.handle_message(msg, None, {}))
+    conn = connect()
+    migrate(conn)
+    assert conn.execute("SELECT COUNT(*) FROM access_list WHERE telegram_user_id='900077'").fetchone()[0] == 0
+    conn.close()
+    assert answers == []
+
+
 def test_access_approval_flow():
     admin = next(iter(main.admin_user_ids()))
     assert main._check_access("900001", None) == "new_pending"

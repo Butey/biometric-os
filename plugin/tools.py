@@ -5709,17 +5709,31 @@ def _mode_table_ready(conn) -> None:
     )
 
 
+_ADMIN_MODE_TTL = timedelta(minutes=30)
+
+
 def _get_mode(caller_id: str) -> str:
-    """Без строки в таблице режим — user. Никогда не по умолчанию admin."""
+    """Без строки в таблице режим — user. Никогда не по умолчанию admin.
+    admin живёт 30 минут: бессрочный режим отдавал admin_cmd любой инъекции,
+    прочитанной моделью через дни после «mode admin»."""
     conn = connect()
     try:
         _mode_table_ready(conn)
         row = conn.execute(
-            "SELECT mode FROM user_mode WHERE telegram_user_id=?", (caller_id,)
+            "SELECT mode, set_at FROM user_mode WHERE telegram_user_id=?", (caller_id,)
         ).fetchone()
-        return row["mode"] if row else "user"
     finally:
         conn.close()
+    if row is None:
+        return "user"
+    if row["mode"] == "admin":
+        try:
+            set_at = datetime.strptime(row["set_at"], "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            return "user"
+        if datetime.strptime(_now_iso(), "%Y-%m-%d %H:%M:%S") - set_at > _ADMIN_MODE_TTL:
+            return "user"
+    return row["mode"]
 
 
 def _set_mode(caller_id: str, mode: str) -> None:
@@ -5749,7 +5763,7 @@ def _admin_mode(caller_id: str, args: list, is_admin_caller: bool) -> str:
         if not is_admin_caller:
             return json.dumps({"error": "Not authorized"}, ensure_ascii=False)
         _set_mode(caller_id, "admin")
-        return json.dumps({"text": "Режим: admin"}, ensure_ascii=False)
+        return json.dumps({"text": "Режим: admin на 30 минут"}, ensure_ascii=False)
     return json.dumps({"error": f"Unknown mode action: {action}. Valid: mode, mode user, mode admin"}, ensure_ascii=False)
 
 
@@ -5850,7 +5864,8 @@ def _admin_set(key: str, value: str) -> str:
 
         # Правим только ключи, которые уже есть. Новых из чата не заводим.
         section_to_update = None
-        for section in ("policy", "guards", "ingest", "backup", "admin"):
+        # admin не правится из чата: модель в режиме admin дописала бы чужой id в админы.
+        for section in ("policy", "guards", "ingest", "backup"):
             if section in cfg and key in cfg[section]:
                 section_to_update = section
                 break
@@ -7212,11 +7227,20 @@ if __name__ == "__main__":
         print("="*60)
 
         result_mode_admin_ok = json.loads(handler({"command": "mode admin"}))
-        assert result_mode_admin_ok.get("text") == "Режим: admin", \
+        assert result_mode_admin_ok.get("text") == "Режим: admin на 30 минут", \
             f"mode admin should succeed for allowlisted caller, got {result_mode_admin_ok}"
         result_mode_read = json.loads(handler({"command": "mode"}))
         assert result_mode_read.get("text") == "Режим: admin", f"mode should read back admin, got {result_mode_read}"
-        print(f"OK: mode admin set and persisted for caller 999")
+        # режим admin истекает: через 31 минуту снова user
+        _real_now_iso = _now_iso
+        globals()["_now_iso"] = lambda *a, **k: (datetime.strptime(_real_now_iso(), "%Y-%m-%d %H:%M:%S")
+                                                 + timedelta(minutes=31)).strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            assert _get_mode("999") == "user", "admin mode must expire after 30 minutes"
+        finally:
+            globals()["_now_iso"] = _real_now_iso
+        assert _get_mode("999") == "admin"
+        print(f"OK: mode admin set and persisted for caller 999, expires after 30 min")
 
         print("\n" + "="*60)
         print("TEST 17g: unknown subcommand (now in admin mode)")

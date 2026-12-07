@@ -38,6 +38,11 @@ from health_core.db import connect
 TELEGRAM_LIMIT = 4096
 
 
+def _permanent(e: urllib.error.HTTPError) -> bool:
+    """4xx кроме 429 - отказ по сути запроса (бот заблокирован, чат не найден), не сбой сети."""
+    return 400 <= e.code < 500 and e.code != 429
+
+
 def media_allowed(path: str) -> bool:
     """MEDIA: шлёт файл документом, а строку может написать и LLM (текст консилиума идёт
     сюда же): только каталог бэкапов, иначе инъекция выносит в чат .env или health.db."""
@@ -78,6 +83,12 @@ def send(token: str, chat_id: str, text: str) -> None:
                         print(f"telegram отказал для {chat_id}: {body}", file=sys.stderr)
                     last_err = None
                     break
+                except urllib.error.HTTPError as e:
+                    if _permanent(e):
+                        raise  # бот заблокирован, чат удалён: повтор через секунду не поможет
+                    last_err = e
+                    if attempt < 2:
+                        time.sleep(1.0)
                 except (urllib.error.URLError, TimeoutError, OSError) as e:
                     last_err = e
                     if attempt < 2:
@@ -215,6 +226,14 @@ def deliver(token: str, script: str, targets: list[tuple[int | None, str]]) -> t
             continue
         try:
             send(token, chat_id, text)
+        except urllib.error.HTTPError as e:
+            if not _permanent(e):
+                print(f"не доставлено {chat_id}: {e}", file=sys.stderr)
+                had_error = send_failed = True
+                continue
+            # 400/403: человек заблокировал бота или чата нет. Слот не отпускаем и алерт
+            # не поднимаем: иначе повтор каждые 10 минут и сбой юнита админам.
+            print(f"telegram навсегда отказал {chat_id}: {e}", file=sys.stderr)
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             print(f"не доставлено {chat_id}: {e}", file=sys.stderr)
             had_error = send_failed = True

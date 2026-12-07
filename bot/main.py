@@ -1439,6 +1439,9 @@ def _user_lock(uid: str) -> asyncio.Lock:
     return lock
 
 
+_ZIP_MAX_UNPACKED = 200 * 1024 * 1024
+
+
 async def _handle_document(message: Message, uid: str) -> None:
     doc = message.document
     if not doc:
@@ -1460,6 +1463,9 @@ async def _handle_document(message: Message, uid: str) -> None:
             def _import_zip() -> str | None:
                 # Блокирующее (распаковка + sqlite) - в потоке, не на event loop.
                 with zipfile.ZipFile(tmp_path, "r") as zf:
+                    # zip-бомба в 20 МБ распаковывается в гигабайты на тот же диск, что и база
+                    if sum(i.file_size for i in zf.infolist()) > _ZIP_MAX_UNPACKED:
+                        return "Архив слишком большой после распаковки (больше 200 МБ), не разбираю."
                     zf.extractall(extract_dir)
                 conn = connect()
                 try:
@@ -1680,6 +1686,10 @@ async def _progress_note(message: Message, delay: float):
 
 
 async def handle_message(message: Message, session: aiohttp.ClientSession, cfg: dict) -> None:
+    # Группа: ответы с весом и едой видели бы все участники, а каждый незнакомец в ней
+    # создавал заявку на доступ и уведомление админам. Бот только личный.
+    if message.chat.type != "private":
+        return
     uid = str(message.from_user.id)
     if uid not in admin_user_ids():
         status = await asyncio.to_thread(_check_access, uid, message.from_user)
@@ -2028,6 +2038,9 @@ async def main() -> int:
 
 async def _run_polling(bot: Bot, dp: Dispatcher, cfg: dict) -> int:
     async with aiohttp.ClientSession() as session:
+        # Кнопки под сообщениями тоже только из личного чата (см. handle_message).
+        dp.callback_query.filter(lambda c: c.message is None or c.message.chat.type == "private")
+
         @dp.message()
         async def _on_message(message: Message) -> None:
             try:

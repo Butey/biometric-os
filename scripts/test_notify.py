@@ -229,5 +229,24 @@ with tempfile.TemporaryDirectory() as _bk:
     os.environ.pop("HEALTH_BACKUP_DIR")
 print("OK: MEDIA вне каталога бэкапов не отправляется")
 
+# --- J: 403 от Telegram (бот заблокирован) - без повторов, слот не отпускается ---
+import subprocess as _sp
+_hits = []
+def _urlopen_403(req, timeout=30):
+    _hits.append(1)
+    raise urllib.error.HTTPError(req.full_url, 403, "Forbidden: bot was blocked by the user", {}, None)
+_orig_run, _stub_send = notify.run_script, notify.send
+notify.send = orig_send
+notify.run_script = lambda script, uid: _sp.CompletedProcess([], 0, stdout="привет", stderr="")
+urllib.request.urlopen = _urlopen_403
+try:
+    err, failed = notify.deliver("t", "scripts/x.py", [(1, "42")])
+    assert len(_hits) == 1, f"403 не повторяется, было {len(_hits)} попыток"
+    assert (err, failed) == (False, False), (err, failed)
+finally:
+    urllib.request.urlopen = orig_urlopen
+    notify.run_script, notify.send = _orig_run, _stub_send
+print("OK: 403 - одна попытка, без алерта и без повтора слота")
+
 os.unlink(_tmp_db.name)
 print("ВСЕ ПРОВЕРКИ ПРОШЛИ")

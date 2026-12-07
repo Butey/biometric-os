@@ -12,6 +12,7 @@
 рваный снимок.
 """
 import csv
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -216,15 +217,26 @@ def backup_db(db_path: str, out_dir: str, keep: int | None = None) -> str:
     dest_dir = Path(out_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"health_{date.today().isoformat()}.db"
+    # Сначала во временный файл: повторный запуск в те же сутки писал прямо в копию дня,
+    # и обрыв посреди .backup() оставлял битый файл на месте целого. Ротация - только
+    # после проверки, иначе битая копия вытесняет последнюю целую.
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.unlink(missing_ok=True)
     src = sqlite3.connect(db_path)
     try:
-        dst = sqlite3.connect(str(dest))
+        dst = sqlite3.connect(str(tmp))
         try:
             src.backup(dst)
+            verdict = dst.execute("PRAGMA quick_check").fetchone()[0]
         finally:
             dst.close()
     finally:
         src.close()
+    if verdict != "ok":
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"копия не прошла quick_check: {verdict}")
+    os.chmod(tmp, 0o600)  # в копии вся база здоровья: не для чтения всем на сервере
+    os.replace(tmp, dest)
 
     # Дата в имени по ISO — лексикографический порядок совпадает с хронологическим.
     stale = sorted(dest_dir.glob(_BACKUP_GLOB))[:-keep] if keep > 0 else []
@@ -342,6 +354,9 @@ if __name__ == "__main__":
 
         backup_dir = tmp_path / "backups"
         backup_path = backup_db(str(db.DB_PATH), str(backup_dir))
+        assert not Path(backup_path + ".tmp").exists(), "временный файл бэкапа остался"
+        if os.name == "posix":
+            assert (os.stat(backup_path).st_mode & 0o777) == 0o600, oct(os.stat(backup_path).st_mode)
         assert Path(backup_path).is_file(), f"backup file missing: {backup_path}"
 
         check_conn = sqlite3.connect(backup_path)
