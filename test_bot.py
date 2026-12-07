@@ -3512,3 +3512,68 @@ if __name__ == "__main__":
     for name, err in FAILED:
         print(f"  {name}: {err}")
     sys.exit(1 if FAILED else 0)
+
+
+def test_calc_unknown_sex_boer_protein_manual_target_partial_day():
+    """Без пола - средняя константа Mifflin; без состава - белок от оценки Boer;
+    шаги сегодняшнего дня не входят в среднее."""
+    from health_core import config, energy
+    assert energy.bmr_mifflin(100, 170, 40, None) == energy.bmr_mifflin(100, 170, 40, "m") - 83
+    _water_user(7806)
+    conn = connect()
+    try:
+        conn.execute("UPDATE users SET sex=NULL, base_weight_kg=158, height_cm=170 WHERE id=7806")
+        conn.commit()
+        p = config.targets_for(conn, 7806)["protein_g"]
+        ffm = (0.407 * 158 + 0.267 * 170 - 19.2 + 0.252 * 158 + 0.473 * 170 - 48.3) / 2
+        assert abs(p - round(config.load()["policy"]["protein_g_per_kg_ffm"] * ffm, 1)) < 0.2, p
+        today = config.user_today(conn, 7806)
+        conn.execute("INSERT INTO body_metrics(user_id, burst_key, measured_at, weight_kg) VALUES (7806, 't7806', ?, 158)",
+                     (today + " 07:00:00",))
+        conn.execute("INSERT INTO daily_watch(user_id, date, steps, created_at) VALUES (7806, ?, 1500, ?)", (today, today))
+        conn.commit()
+        assert energy.daily_expenditure(conn, 7806, today)["parts"]["steps"] is None, "неполный день в среднем"
+    finally:
+        conn.execute("DELETE FROM user_targets WHERE user_id=7806")
+        conn.execute("DELETE FROM body_metrics WHERE user_id=7806")
+        conn.execute("DELETE FROM daily_watch WHERE user_id=7806")
+        conn.commit()
+        conn.close()
+        _water_rows(7806)
+
+
+def test_import_tcx_local_time_and_scale_formats(tmp_path):
+    """tcx: UTC переводится в пояс человека, битый xml пропускается;
+    весы: ячейка-datetime читается, чужой заголовок - ошибка, а не «добавлено 0»."""
+    from datetime import datetime as _dt
+    from health_core.ingest import scale, tcx
+    _water_user(7807)
+    conn = connect()
+    try:
+        conn.execute("UPDATE users SET timezone='Europe/Moscow' WHERE id=7807")
+        conn.commit()
+        f = tmp_path / "run.tcx"
+        f.write_text('<TrainingCenterDatabase><Activities><Activity><Id>2026-11-01T22:30:00Z</Id>'
+                     '<Lap><TotalTimeSeconds>600</TotalTimeSeconds><Calories>80</Calories></Lap>'
+                     '</Activity></Activities></TrainingCenterDatabase>', encoding="utf-8")
+        out = tcx.import_tcx(conn, 7807, str(f))
+        assert out["activity"]["started_at"] == "2026-11-02 01:30:00", out
+        bad = tmp_path / "cut.tcx"
+        bad.write_text("<TrainingCenterDatabase><Activ", encoding="utf-8")
+        assert tcx.import_tcx(conn, 7807, str(bad)) == {"added": 0, "skipped": 1}
+
+        assert scale._parse_row({"measured_at": _dt(2026, 11, 2, 7, 5, 3), "weight_kg": "80.1"})["measured_at"] \
+            == _dt(2026, 11, 2, 7, 5, 3)
+        csv_f = tmp_path / "scale.csv"
+        csv_f.write_text("Date,Weight\n02/11/2026 07:05:03,80.1\n", encoding="utf-8")
+        try:
+            scale.import_export(conn, 7807, str(csv_f))
+            raise AssertionError("чужой заголовок должен давать ошибку")
+        except ValueError as e:
+            assert "Вес(kg)" in str(e)
+    finally:
+        conn.execute("DELETE FROM activity WHERE user_id=7807")
+        conn.execute("DELETE FROM import_log WHERE user_id=7807")
+        conn.commit()
+        conn.close()
+        _water_rows(7807)

@@ -314,7 +314,7 @@ def project(conn: sqlite3.Connection, user_id: int, horizon_days: int = 84,
     unc = float(cfg.get("intake_uncertainty_kcal", DEFAULT_INTAKE_UNCERTAINTY))
 
     age_years = _age_years(user["birth_date"], today.isoformat())
-    sex = user["sex"] or "m"
+    sex = user["sex"]
 
     # Привязываем стартовый TDEE симуляции к фактическому расходу дня (daily_expenditure),
     # чтобы прогноз не расходился с daily_target() и calibrate() на сотни ккал.
@@ -754,7 +754,7 @@ def plateau_forecast(
         return {"error": "Нет свежих замеров массы тела за последние 7 дней"}
 
     height_cm = u["height_cm"]
-    sex = u["sex"] or "m"
+    sex = u["sex"]
     birth_date = u["birth_date"]
     age = _age_years(birth_date, today.isoformat()) if birth_date else 35
     base_weight = u["base_weight_kg"] or curr_weight
@@ -804,7 +804,7 @@ def plateau_forecast(
     adapt_pct = _forecast_cfg().get("adaptive_thermogenesis_pct", 0.0)
     bmr0 = bmr_mifflin(curr_weight, height_cm, age, sex)
     k = (full_tdee / bmr0) if bmr0 > 0 else act_factor * (1.0 - adapt_pct)
-    c_const = 6.25 * height_cm - 5.0 * age + (5.0 if sex == "m" else -161.0)
+    c_const = 6.25 * height_cm - 5.0 * age + (5.0 if sex == "m" else -161.0 if sex == "f" else -78.0)
     denom = 10.0 * k
     w_eq = round((intake_kcal - k * c_const) / denom, 1)
 

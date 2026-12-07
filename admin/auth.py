@@ -85,6 +85,9 @@ class RateLimiter:
         self.window_sec = window_sec
         self._per_ip: dict[str, list[float]] = {}
         self._global: list[float] = []
+        # IP с успешным входом: глобальный лимит их не запирает, иначе 20 чужих
+        # неудач за 15 минут закрывали панель и самому админу.
+        self._trusted: set[str] = set()
         self._lock = threading.Lock()
 
     def _prune(self, times: list[float], now: float) -> None:
@@ -100,7 +103,8 @@ class RateLimiter:
             self._prune(ip_times, now)
             if not ip_times:
                 self._per_ip.pop(ip, None)
-            return len(ip_times) >= self.max_per_ip or len(self._global) >= self.global_max
+            return len(ip_times) >= self.max_per_ip or (
+                len(self._global) >= self.global_max and ip not in self._trusted)
 
     def record_failure(self, ip: str) -> None:
         now = time.time()
@@ -114,6 +118,7 @@ class RateLimiter:
     def record_success(self, ip: str) -> None:
         with self._lock:
             self._per_ip.pop(ip, None)
+            self._trusted.add(ip)
 
     def record_issue(self) -> None:
         """An issued login code = Telegram messages sent. Counted in the global
@@ -336,6 +341,12 @@ if __name__ == "__main__":
         rl.record_failure(probe_ip)
     assert rl.is_locked(probe_ip), "must be locked after exactly 5 failures"
     print("OK: rate limiter locks after exactly 5 failures, refuses the 6th attempt")
+    rl = RateLimiter(max_per_ip=5, global_max=3, window_sec=900)
+    rl.record_success("198.51.100.1")
+    for i in range(3):
+        rl.record_failure(f"192.0.2.{i}")
+    assert rl.is_locked("192.0.2.99") and not rl.is_locked("198.51.100.1")
+    print("OK: global lock does not shut out an IP that logged in before")
 
     # --- 6. html.escape() neutralises <script> in a milestone-name-shaped string ---
     dangerous = "<script>alert(1)</script>"

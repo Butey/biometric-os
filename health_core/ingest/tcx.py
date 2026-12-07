@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
+from health_core.config import user_zone
+
 # YYYYMMDD + название вида спорта + необязательный _NN суффикс (§12). Sport-атрибут в
 # самом XML почти всегда пуст, поэтому источник истины — имя файла.
 _SPORT_RE = re.compile(r"^\d{8}(.+?)(?:_\d+)?$")
@@ -67,13 +69,20 @@ def import_tcx(conn, user_id: int, path: str) -> dict:
     if conn.execute("SELECT 1 FROM activity WHERE file_hash=?", (file_hash,)).fetchone():
         return {"added": 0, "skipped": 1}
 
-    summary = _parse_summary(path)
+    try:
+        summary = _parse_summary(path)
+    except ET.ParseError:
+        return {"added": 0, "skipped": 1}  # обрезанный xml: тот же случай, что без времени
     if not summary["started_at"]:
         return {"added": 0, "skipped": 1}  # битый файл — не помечаем как импортированный
 
-    started_at = datetime.fromisoformat(
-        summary["started_at"].replace("Z", "+00:00")
-    ).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    # В tcx время UTC; база хранит местное время человека. Без перевода утренняя
+    # тренировка в Москве до 03:00 ложилась во вчерашний день.
+    started = datetime.fromisoformat(summary["started_at"].replace("Z", "+00:00"))
+    tz = user_zone(conn, user_id)
+    if started.tzinfo is not None and tz is not None:
+        started = started.astimezone(tz)
+    started_at = started.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
     duration_min = summary["duration_sec"] / 60 if summary["duration_sec"] else None
     sport = _sport_from_filename(path)
 

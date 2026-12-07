@@ -25,7 +25,7 @@ import sqlite3
 import statistics
 from datetime import date, datetime, timedelta
 
-from health_core.config import latest_ffm, load, targets_for, local_now, user_now
+from health_core.config import latest_ffm, load, targets_for, local_now, user_now, user_today
 
 _KCAL_PER_KG = 7700  # тот же коэффициент, что и в "Адаптивном TDEE" §09
 
@@ -33,9 +33,11 @@ def bmr_katch(ffm_kg: float) -> float:
     return 370 + 21.6 * ffm_kg
 
 
-def bmr_mifflin(weight_kg: float, height_cm: float, age_years: int, sex: str = "m") -> float:
+def bmr_mifflin(weight_kg: float, height_cm: float, age_years: int, sex: str | None = None) -> float:
     base = 10 * weight_kg + 6.25 * height_cm - 5 * age_years
-    return base + (5 if sex == "m" else -161)
+    # Пол не указан: середина между +5 и -161. Раньше без пола считали мужчиной,
+    # и женщине без поля sex цель завышалась на 166 ккал.
+    return base + (5 if sex == "m" else -161 if sex == "f" else -78)
 
 
 def _age_years(birth_date: str, on_date: str) -> int:
@@ -73,7 +75,7 @@ def bmr_floor(conn: sqlite3.Connection, user_id: int) -> float:
     # вес тела вместо FFM завышает Katch и роняет/поднимает цель на сотни ккал.
     ffm = metric["ffm_kg"] or latest_ffm(conn, user_id)
     age = _age_years(user["birth_date"], metric["measured_at"])
-    mifflin = bmr_mifflin(metric["weight_kg"], user["height_cm"], age, user["sex"] or "m")
+    mifflin = bmr_mifflin(metric["weight_kg"], user["height_cm"], age, user["sex"])
     if ffm is None:
         # Замера состава тела не было ни разу: Katch от веса тела считал бы жир
         # тощей массой и завышал BMR на сотни ккал. Остаётся один Mifflin.
@@ -683,6 +685,9 @@ def daily_expenditure(conn: sqlite3.Connection, user_id: int, date: str) -> dict
     end = datetime.fromisoformat(date[:10]).date()
     start = end.fromordinal(end.toordinal() - window_days + 1)
     start_s, end_s = start.isoformat(), end.isoformat()
+    # Текущий день ещё не кончился: его 2000 шагов к обеду тянули среднее недели вниз.
+    if end_s >= user_today(conn, user_id):
+        end_s = end.fromordinal(end.toordinal() - 1).isoformat()
 
     steps_vals = [
         r["steps"] for r in conn.execute(

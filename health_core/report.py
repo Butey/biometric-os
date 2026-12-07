@@ -4,7 +4,7 @@ import sqlite3
 import statistics
 from datetime import datetime, timedelta, date
 
-from health_core.config import load, local_now, targets_for, user_now
+from health_core.config import load, local_now, targets_for, user_now, user_today
 from health_core.guards import check_all
 from health_core.chrono import eating_window, late_load, meal_windows
 
@@ -55,8 +55,8 @@ def _water_target_ml(conn: sqlite3.Connection, user_id: int) -> float | None:
     """Профиль (user_targets) важнее политики по умолчанию (§03: уровень 2 над уровнем 1)."""
     row = conn.execute(
         "SELECT water_ml FROM user_targets WHERE user_id=? AND water_ml IS NOT NULL "
-        "ORDER BY valid_from DESC LIMIT 1",
-        (user_id,),
+        "AND valid_from <= ? ORDER BY valid_from DESC LIMIT 1",
+        (user_id, user_today(conn, user_id)),
     ).fetchone()
     if row is not None:
         return row["water_ml"]

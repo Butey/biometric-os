@@ -147,16 +147,22 @@ def user_now(conn: sqlite3.Connection, user_id: int) -> datetime:
     default_timezone из config.yaml, и только при его отсутствии падаем на
     время сервера.
     """
+    tz = user_zone(conn, user_id)
+    return datetime.now(tz).replace(tzinfo=None) if tz else datetime.now()
+
+
+def user_zone(conn: sqlite3.Connection, user_id: int) -> ZoneInfo | None:
+    """Пояс человека (профиль, затем schedule.default_timezone); None - время сервера."""
     row = conn.execute("SELECT timezone FROM users WHERE id=?", (user_id,)).fetchone()
     name = row["timezone"] if row is not None else None
     if not name:
         name = (load().get("schedule") or {}).get("default_timezone")
     if name:
         try:
-            return datetime.now(ZoneInfo(name)).replace(tzinfo=None)
+            return ZoneInfo(name)
         except (ZoneInfoNotFoundError, ValueError):
             pass
-    return datetime.now()
+    return None
 
 
 def user_today(conn: sqlite3.Connection, user_id: int) -> str:
@@ -182,6 +188,17 @@ def latest_ffm(conn: sqlite3.Connection, user_id: int) -> float | None:
     return row["ffm_kg"] if row else None
 
 
+def _boer_ffm(conn: sqlite3.Connection, user_id: int, weight_kg: float) -> float:
+    u = conn.execute("SELECT height_cm, sex FROM users WHERE id=?", (user_id,)).fetchone()
+    h = u["height_cm"] if u else None
+    if not h:
+        return weight_kg
+    m = 0.407 * weight_kg + 0.267 * h - 19.2
+    f = 0.252 * weight_kg + 0.473 * h - 48.3
+    est = m if u["sex"] == "m" else f if u["sex"] == "f" else (m + f) / 2
+    return min(weight_kg, max(est, 0.4 * weight_kg))
+
+
 def targets_for(conn: sqlite3.Connection, user_id: int) -> dict:
     policy = load()["policy"]
 
@@ -194,15 +211,21 @@ def targets_for(conn: sqlite3.Connection, user_id: int) -> dict:
         weight_kg = row["weight_kg"]
         # FFM не снят этими весами -> последний известный замер; его нет вовсе -> вес
         # (единственный честный вариант на старте, до первого взвешивания составом).
-        ffm_kg = row["ffm_kg"] or latest_ffm(conn, user_id) or weight_kg
+        ffm_kg = row["ffm_kg"] or latest_ffm(conn, user_id)
     else:
         urow = conn.execute("SELECT base_weight_kg FROM users WHERE id=?", (user_id,)).fetchone()
         weight_kg = urow["base_weight_kg"] if urow else None
-        ffm_kg = weight_kg
+        ffm_kg = None
 
     if weight_kg is None:
         return {}
+    if ffm_kg is None:
+        # Состава тела не было ни разу: белок от полного веса давал при 158 кг 284 г.
+        # Оценка тощей массы по Boer (вес, рост, пол); без роста - прежний вес.
+        ffm_kg = _boer_ffm(conn, user_id, weight_kg)
 
+    # user_targets.protein_g не читаем: это снимок расчёта при онбординге
+    # (plugin/tools.py, seed), а не ручная цель - он застыл бы на старом весе.
     return {
         "protein_g": round(policy["protein_g_per_kg_ffm"] * ffm_kg, 1),
         # Абсолютных граммов жира тут нет: он доля от калоража, а калораж

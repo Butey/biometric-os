@@ -2591,6 +2591,9 @@ def handle_import_scale_export(params: dict) -> str:
     # Import the file — dispatch by content (magic bytes), not extension
     try:
         result = _dispatch_import(conn, user_id, file_path)
+    except ValueError as e:  # формат выгрузки не узнан: сказать, а не «добавлено 0»
+        conn.close()
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
     finally:
         if pulled_dir:
             shutil.rmtree(pulled_dir, ignore_errors=True)
@@ -3380,7 +3383,7 @@ def _bmr_for(conn, user_id: int, weight_kg: float | None, ffm_kg: float | None) 
         return None
     age = config.local_now().year - date.fromisoformat(user["birth_date"][:10]).year
     ffm = ffm_kg or weight_kg
-    return max(bmr_katch(ffm), bmr_mifflin(weight_kg, user["height_cm"], age, user["sex"] or "m"))
+    return max(bmr_katch(ffm), bmr_mifflin(weight_kg, user["height_cm"], age, user["sex"]))
 
 
 def _latest_body_fields(conn, user_id: int, fields: tuple[str, ...]) -> dict | None:

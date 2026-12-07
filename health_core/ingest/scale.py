@@ -93,10 +93,13 @@ def _parse_row(raw: dict) -> dict | None:
     dt_raw = raw.get("measured_at")
     if not dt_raw:
         return None
-    try:
-        measured_at = datetime.strptime(str(dt_raw).strip(), "%d/%m/%Y %H:%M:%S")
-    except ValueError:
-        return None
+    if isinstance(dt_raw, datetime):  # xlsx с ячейкой-датой отдаёт datetime, не строку
+        measured_at = dt_raw.replace(microsecond=0)
+    else:
+        try:
+            measured_at = datetime.strptime(str(dt_raw).strip(), "%d/%m/%Y %H:%M:%S")
+        except ValueError:
+            return None
 
     weight_kg = _to_float(raw.get("weight_kg"))
     if not weight_kg:
@@ -146,10 +149,18 @@ def import_export(conn, user_id: int, path: str) -> dict:
     gap_sec = load().get("ingest", {}).get("burst_gap_sec", 120)
 
     rows = []
+    seen = 0
     for raw in _read_rows(path):
+        seen += 1
+        if "measured_at" not in raw or "weight_kg" not in raw:
+            # Весы сменили заголовок: раньше все строки молча отбрасывались и импорт
+            # отвечал «добавлено 0», будто файл старый.
+            raise ValueError("В файле нет колонок «Время измерения» и «Вес(kg)» - формат выгрузки изменился")
         parsed = _parse_row(raw)
         if parsed is not None:
             rows.append(parsed)
+    if seen and not rows:
+        raise ValueError(f"Ни одна из {seen} строк не разобрана: проверь формат даты и веса")
     bursts = _cluster_bursts(rows, gap_sec)
 
     other_fields = [f for f in NUMERIC_FIELDS if f != "weight_kg"]
