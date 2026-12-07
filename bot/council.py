@@ -79,14 +79,18 @@ def _cfg() -> dict:
     return load()["council"]
 
 
-def _provider(model: str) -> dict:
+def _provider(model: str) -> dict | None:
     """Провайдер консилиума — ссылка по имени модели на bot.providers, а не
     отдельный дубль base_url/api_key_env (единый источник правды о том, как
-    достучаться до модели)."""
+    достучаться до модели). Префикс Google `models/` не значим: админка правит
+    список провайдеров, и ссылка не должна рваться от смены написания.
+    Нет модели -> None: пропуск одного участника, а не срыв всего консилиума."""
+    want = model.removeprefix("models/")
     for p in load()["bot"]["providers"]:
-        if p.get("model") == model:
+        if (p.get("model") or "").removeprefix("models/") == want:
             return p
-    raise ValueError(f"провайдер с моделью {model!r} не найден в bot.providers")
+    log.error("консилиум: модели %r нет в bot.providers, участник пропущен", model)
+    return None
 
 
 def _now_iso() -> str:
@@ -202,8 +206,8 @@ async def execute(conn: sqlite3.Connection, user_id: int, run_id: int, reason: s
             if len(analyst_texts) >= len(cfg["analysts"]):
                 break
             provider = _provider(model)
-            text = await _call_one(session, _ANALYST_SYSTEM, pack_text, provider,
-                                   timeout_s, retry_delay_s, max_retries)
+            text = provider and await _call_one(session, _ANALYST_SYSTEM, pack_text, provider,
+                                                timeout_s, retry_delay_s, max_retries)
             if text:
                 analyst_texts.append(text)
             else:
@@ -227,6 +231,8 @@ async def execute(conn: sqlite3.Connection, user_id: int, run_id: int, reason: s
         judge_text = None
         for model in (cfg["judge"], cfg["judge_fallback"]):
             provider = _provider(model)
+            if provider is None:
+                continue
             judge_text = await _call_one(session, _JUDGE_SYSTEM, judge_prompt, provider,
                                          timeout_s, retry_delay_s, max_retries)
             if judge_text:
@@ -289,7 +295,9 @@ if __name__ == "__main__":
         with patch(__name__ + "._retry_wait", _fast_wait):
             cfg = _cfg()
             fallbacks = cfg.pop("analyst_fallbacks", [])  # сценарии 1-4 — про основной состав
-            assert cfg["analysts"] == ["gemini-3.8-flash", "gemini-3.7-flash"], cfg
+            # все участники из config.yaml есть в bot.providers (с ноября консилиум падал на исчезнувшей модели)
+            assert all(_provider(m) for m in cfg["analysts"] + [cfg["judge"], cfg["judge_fallback"]]), cfg
+            assert _provider("models/gemini-3.8-flash") and _provider("нет-такой-модели") is None
             assert cfg["judge"] == "gemini-3.6-flash" and cfg["judge_fallback"] == "gemini-3.5-flash-lite" and cfg["max_retries"] == 1, cfg
 
             # --- 1) оба аналитика ответили, судья ответил -> complete=1, status=done ---

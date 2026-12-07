@@ -455,6 +455,11 @@ async def chat(session: aiohttp.ClientSession, messages: list[dict], tools: list
              sizes["system"], sizes["history"], sizes["tool_results"],
              len(json.dumps(tools, ensure_ascii=False)))
 
+    def _cooling(p: dict) -> bool:
+        keys = get_provider_keys(p)
+        return bool(keys) and all(_get_key_state(k, model=p.get("model", "")).cooldown_until > time.time()
+                                  for k in keys)
+
     for provider in providers:
         env_name = provider.get("api_key_env", "DEFAULT_KEY")
         all_keys = get_provider_keys(provider)
@@ -463,6 +468,11 @@ async def chat(session: aiohttp.ClientSession, messages: list[dict], tools: list
             msg = f"{provider.get('model')}: нет ключей в переменной {env_name}"
             log.warning(msg)
             failures.append(msg)
+            continue
+        # Все ключи на кулдауне (таймаут, квота): без этого провайдер с одним ключом
+        # брался на каждом ходе и съедал 25 с таймаута. Пробуем его, только если живых нет.
+        if _cooling(provider) and any(get_provider_keys(p) and not _cooling(p) for p in providers):
+            failures.append(f"{provider.get('model')}: все ключи на кулдауне, пропущен")
             continue
 
         # Кулдаун ключа привязан к модели: у каждой модели своя квота.
@@ -732,7 +742,7 @@ _WRITE_TOOLS = frozenset({"pharma", "pantry", "food_lookup", "plan_day", "plans"
                           "import_scale_export", "drug_card_draft"})
 # Человек сообщил о съеденном, а модель ответила без записи и без вопроса «записать?» / без
 # честного «не записал»: формулировку «записала/готово/добавлено» не угадать, ловим по состоянию хода.
-_DENIES_WRITE = re.compile(r"\bне\s+(?:записа|внес|внёс|добав|сохран)|ничего не|не удалось|ошибк", re.IGNORECASE)
+_DENIES_WRITE = re.compile(r"\bне\s+(?:записа|записы|внес|внёс|добав|сохран)|ничего не|не удалось|ошибк", re.IGNORECASE)
 _FOOD_NOT_LOGGED = "В базу не записано: приём пищи не сохранён. Повтори сообщение - запишу заново."
 _READ_ACTIONS = frozenset({"list", "get", "status", "show", "match", "search", "derived", "vs_actual", "fetch"})
 _NOT_WRITTEN = ("Ничего не записал в базу: ответ утверждал запись, но ни одна запись не выполнилась. "
@@ -861,8 +871,11 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 messages = [m for m in messages if m is not nudge]
             return answer, messages
 
-        results = []
-        for call in tool_calls:
+        results: list = [None] * len(tool_calls)
+        # Вода раньше еды: status_bar log_food иначе считался без воды этого же пакета,
+        # и модель пересказывала «вода не записана» сразу после записи воды.
+        for idx in sorted(range(len(tool_calls)), key=lambda i: tool_calls[i]["function"]["name"] != "log_water"):
+            call = tool_calls[idx]
             key = _call_key(call)
             if key in failed:
                 # Модель долбит упавший вызов (12 раз food_lookup по лежащему сервису): не исполняем повторно
@@ -871,15 +884,15 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                     "Повтор не поможет: измени аргументы или скажи человеку, что пошло не так.")}, ensure_ascii=False)
                 log.info("tool %s(%s) -> подавлен повтор упавшего вызова: %s",
                          key[0], _short(call["function"].get("arguments")), _short(failed[key]))
-                results.append(result)
+                results[idx] = result
                 continue
             if key in logged_food:
                 # Модель после успешной записи забыла о ней и шлёт ту же запись снова (дубль в журнале)
                 log.warning("повтор %s с теми же аргументами в одном ходе подавлен", key[0])
-                results.append(logged_food[key])
+                results[idx] = logged_food[key]
                 continue
-            results.append(await _run_one(call, dispatch))
-            err = _error_text(results[-1])
+            results[idx] = await _run_one(call, dispatch)
+            err = _error_text(results[idx])
             name = call["function"]["name"]
             try:
                 args = _tool_arguments(call)
@@ -894,7 +907,7 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                     logged_food[key] = json.dumps({
                         "already_logged": True, "note": "Эта запись уже сделана в этом ходе, повтор не выполнен. "
                         f"Не вызывай {name} снова: ответь человеку."}, ensure_ascii=False)
-                line, day = _receipt(name, args, results[-1])
+                line, day = _receipt(name, args, results[idx])
                 if line:
                     receipts.append(line)
                 if name == "log_food" and args.get("action") == "delete":
@@ -1190,6 +1203,7 @@ if __name__ == "__main__":
             for s in ("Записал завтрак.", "**Записано.**", "Внёс покупку.", "Добавил в запас:",
                       "✅ **Завтрак 10:00**\n3 яйца + 650 мл воды — записано."):
                 assert _CLAIMS_WRITE.search(s), s
+            assert _DENIES_WRITE.search("Еду в этом ходе не записывал — про неё речи не было.")
             assert _is_write("pharma", {"action": "restock"}) and not _is_write("pharma", {"action": "status"})
             assert _is_write("food_lookup", {"action": "remember"}) and not _is_write("food_lookup", {"action": "match"})
             assert _is_write("log_water", {"ml": 300}) and not _is_write("log_water", {"action": "list"})
@@ -1239,6 +1253,15 @@ if __name__ == "__main__":
                 text, _ = await run_loop(session, [{"role": "user", "content": "съела омлет"}], [{"type": "function"}],
                                          PROVIDERS, lambda n, a: '{"water_id": 1}', expect_food_write=True)
                 assert _FOOD_NOT_LOGGED in text, text
+            # еда и вода одним пакетом: вода исполняется первой, ответы остаются при своих tool_call_id
+            order = []
+            queue = [_resp(200, _msg(content=None, tool_calls=[tc_food, tc_w])), _resp(200, _msg(content="ок"))]
+            with patch(__name__ + "._post", _post_ok):
+                _, msgs = await run_loop(session, [{"role": "user", "content": "привет"}], [{"type": "function"}],
+                                         PROVIDERS, lambda n, a: order.append(n) or json.dumps({"tool": n}))
+            assert order == ["log_water", "log_food"], order
+            assert {m["tool_call_id"]: m["content"] for m in msgs if m["role"] == "tool"} == {
+                "c_f": '{"tool": "log_food"}', "c_w": '{"tool": "log_water"}'}, msgs
             print("OK: 6f) отчёт о еде без log_food: повтор, затем честная пометка; вопрос/отказ не трогаем")
 
             # --- 6g. повтор требует log_food принудительно, и модель его вызывает ---
@@ -1393,6 +1416,26 @@ if __name__ == "__main__":
                 assert len(seen) == 3, seen
             print("OK: 8) устаревший снимок healthy_keys не пропускает отпустивший ключ")
 
+            # --- 8b. провайдер с одним ключом на кулдауне пропускается, пока есть живой ---
+            _KEY_STATES.clear()
+            duo = [{"base_url": "https://slow.example/v1", "api_keys": ["k_slow"], "model": "slow"},
+                   {"base_url": "https://fast.example/v1", "api_keys": ["k_fast"], "model": "fast"}]
+            _get_key_state("k_slow", model="slow").cooldown_until = time.time() + 300
+            hit = []
+
+            async def _post_duo(session, url, headers, payload, timeout_s=None):
+                hit.append(payload["model"])
+                return 200, {"choices": [{"message": _msg(content=payload["model"])}]}
+
+            with patch(__name__ + "._post", _post_duo):
+                assert (await chat(session, [{"role": "user", "content": "hi"}], [], duo))["content"] == "fast"
+                _get_key_state("k_fast", model="fast").cooldown_until = time.time() + 300
+                # остывают все -> пробуем по порядку, а не отказываем
+                assert (await chat(session, [{"role": "user", "content": "hi"}], [], duo))["content"] == "slow"
+            assert hit == ["fast", "slow"], hit
+            _KEY_STATES.clear()
+            print("OK: 8b) провайдер, у которого все ключи на кулдауне, пропускается")
+
             # --- 9. Bug 1: сохранение thought_signature и других полей в clean_messages ---
             tc_with_ts = {
                 "id": "call_gemini",
@@ -1535,6 +1578,7 @@ if __name__ == "__main__":
 
             # --- 14. llm_calls: usage, фолбэк-модель, отсутствие usage, NULL-пользователь ---
             _plugin_tools._CALLER_FALLBACK.set("777")
+            _KEY_STATES.clear()  # кулдауны прошлых сценариев иначе пропускают model-1
             before = len(_usage_rows())
             queue = [
                 _resp(500, error={"error": "down"}),
@@ -1549,6 +1593,7 @@ if __name__ == "__main__":
             assert (r["model"], r["tokens_in"], r["tokens_out"], r["cost_usd"]) == ("model-2", 123, 45, None), dict(r)
             assert r["user_id"] == 1 and len(r["created_at"]) == 19, dict(r)
 
+            _KEY_STATES.clear()  # 500 выше поставил model-1 на кулдаун, теперь её пропустили бы
             queue = [_resp(200, _msg(content="без usage"))]
             with patch(__name__ + "._post", _post_ok):
                 await run_loop(session, [{"role": "user", "content": "hi"}], [], PROVIDERS, lambda n, a: "{}")

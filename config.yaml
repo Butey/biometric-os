@@ -333,7 +333,7 @@ log_food:
 bot:
   # сколько последних сообщений диалога уходит в запрос. Больше окно — дороже
   # каждый ход; вся фактура и так живёт в БД, а не в переписке.
-  history_window: 20
+  history_window: 60
   # жёсткий потолок в символах поверх окна: один длинный отчёт может съесть
   # окно целиком. Что жёстче — то и применяется.
   history_chars: 8000
@@ -391,10 +391,10 @@ bot:
 council:
   # Аналитики — две разные модели Gemini, вызываются по очереди (bot/council.py)
   # чтобы не выбивать общую бесплатную квоту Google, на которой работает чат.
-  analysts: [gemini-3.8-flash, gemini-3.7-flash]
+  analysts: [gemini-3.8-flash, models/gemini-4-hydrogen]
   # Запасные аналитики вне квоты Google: зовутся по очереди, только если основной
   # не ответил. Имена — модели из bot.providers.
-  analyst_fallbacks: [deepseek-v4-pro]
+  analyst_fallbacks: [deepseek-v4-pro, claude-sonnet-5-5]
   # Судья — третья модель Gemini; при недоступности — Flash-Lite.
   judge: gemini-3.6-flash
   judge_fallback: gemini-3.5-flash-lite

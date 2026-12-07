@@ -237,7 +237,8 @@ if __name__ == "__main__":
             })
             append(conn, "3", {"role": "tool", "tool_call_id": f"c{i}", "content": "ok"})
         hist3 = load(conn, "3")
-        assert len(hist3) <= 20, f"окно не должно превышать history_window, получили {len(hist3)}"
+        window = _bot_config()[0]  # на сервере окно правят в config.yaml, не зашиваем 20
+        assert len(hist3) <= window, f"окно не должно превышать history_window={window}, получили {len(hist3)}"
         assert hist3[0]["role"] == "user", (
             f"обрезка не должна оставлять '{hist3[0]['role']}' в голове списка"
         )
@@ -257,7 +258,7 @@ if __name__ == "__main__":
 
         # --- split/replace: старое уходит в одну сводку, хвост цел и идёт после неё ---
         clear(conn, "6")
-        for i in range(15):
+        for i in range(window):  # 2*window сообщений: часть гарантированно вне окна
             append(conn, "6", {"role": "user", "content": f"q{i}"})
             append(conn, "6", {"role": "assistant", "content": f"a{i}"})
         append(conn, "7", {"role": "user", "content": "чужое"})
@@ -265,9 +266,9 @@ if __name__ == "__main__":
         assert old and tail and old[-1]["rowid"] < tail[0]["rowid"]
         replace(conn, "6", old[-1]["rowid"], "итог")
         h6 = load(conn, "6")
-        assert h6[0]["content"].startswith("[Сводка") and h6[-1]["content"] == "a14", h6
+        assert h6[0]["content"].startswith("[Сводка") and h6[-1]["content"] == f"a{window - 1}", h6
         assert len(h6) == len(tail) + 1 and len(load(conn, "7")) == 1
-        for i in range(30):  # сводка вышла из окна - load всё равно её отдаёт
+        for i in range(window):  # сводка вышла из окна - load всё равно её отдаёт
             append(conn, "6", {"role": "user", "content": f"n{i}"})
             append(conn, "6", {"role": "assistant", "content": f"m{i}"})
         assert load(conn, "6")[0]["content"].startswith("[Сводка"), "сводка потерялась после выхода из окна"
