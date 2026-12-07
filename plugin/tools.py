@@ -2501,17 +2501,37 @@ def _dispatch_import(conn, user_id: int, file_path: str) -> dict:
     return result
 
 
+_DOCTOR_RE = re.compile(r"врач|доктор|эндокринолог|терапевт|назнач|рецепт|уже\s+(?:принима|колю|колет|на\s+доз)", re.IGNORECASE)
+
+UPLOAD_DIR_PREFIX = "health_upload_"  # bot/main.py::_handle_document качает файлы из чата сюда
+
+
+def _import_path_allowed(file_path: str) -> bool:
+    """Путь на сервере или Диске задаёт модель или /importdata: без проверки любой допущенный
+    пользователь (или инъекция в его переписке) читал бы .env, health.db и выгрузки владельца.
+    Админу и CLI/cron (нет личности) - любой путь, остальным - только файл, скачанный из чата."""
+    caller = _caller_telegram_id()
+    admin_ids = [str(i) for i in (config.load().get("admin", {}) or {}).get("telegram_admin_ids", [])]
+    if not caller or caller in admin_ids:
+        return True
+    if is_remote_path(file_path):
+        return False
+    parent = Path(os.path.realpath(file_path)).parent
+    return (parent.name.startswith(UPLOAD_DIR_PREFIX)
+            and parent.parent == Path(os.path.realpath(tempfile.gettempdir())))
+
+
 @_handler_wrapper
 def handle_import_scale_export(params: dict) -> str:
     """Import a health-data file (xlsx/xls/csv scale export or tcx workout) and return stats."""
+    file_path = params.get("file_path")
+    if not file_path or not isinstance(file_path, str):
+        raise ValueError("file_path обязателен")
+    if not _import_path_allowed(file_path):
+        raise ValueError("Импорт по пути доступен только администратору. Пришлите файл в чат.")
     conn = connect()
     migrate(conn)
     user_id = _get_user_id(params, conn)
-    file_path = params.get("file_path")
-
-    if not file_path:
-        conn.close()
-        raise ValueError("file_path обязателен")
 
     # 'gdrive:Health/Scale/export.xlsx' — сначала скачиваем во временный каталог.
     # Это не чтение витрины назад (§13), а забор ИСХОДНИКА: выгрузки весов и .tcx
@@ -3923,7 +3943,7 @@ def _check_dose_bounds(conn, user_id: int, substance: str, dose_f: float, card_d
     ).fetchone() is None:
         # без расписания и истории приёма — это начало терапии, а не повышение, но старт с максимума опасен
         return (f"Начало терапии — со стартовой ступени {ladder[0]:g}. Если доза {dose_f:g} уже назначена "
-                f"врачом или уже принимается — укажи by_doctor. {note}"), False
+                f"врачом или уже принимается — по словам человека — укажи by_doctor; иначе спроси его. {note}"), False
     if last_log is not None and (now - _dt(last_log["at"])).days > 14:
         last_dose = _dose_num(last_log["dose"])
         if last_dose is not None and dose_f > last_dose + 1e-6:
@@ -4082,7 +4102,11 @@ def handle_pharma(params: dict) -> str:
             # этого COALESCE(0, dose) затёр бы настоящую дозу у препарата без
             # карты лестницы, где проверка диапазона ниже вообще не выполняется.
             dose_param = None
-        by_doctor = bool(params.get("by_doctor"))
+        # Флаг снимает рамки титрации, а ставит его модель: строка "false" была истинной, и
+        # любая инъекция поднимала дозу. Нужен настоящий true и слова о враче в репликах человека
+        # (вне диалога - cron, CLI - текста нет, верим флагу).
+        text = config.user_text()
+        by_doctor = params.get("by_doctor") is True and (text is None or bool(_DOCTOR_RE.search(text)))
         resume_after_break = False
 
         # Рамки из карты препарата (docs/adr/0002) — только когда есть новая

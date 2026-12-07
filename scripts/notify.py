@@ -38,6 +38,14 @@ from health_core.db import connect
 TELEGRAM_LIMIT = 4096
 
 
+def media_allowed(path: str) -> bool:
+    """MEDIA: шлёт файл документом, а строку может написать и LLM (текст консилиума идёт
+    сюда же): только каталог бэкапов, иначе инъекция выносит в чат .env или health.db."""
+    from health_core import db
+    base = Path(os.environ.get("HEALTH_BACKUP_DIR", str(db.DB_PATH.parent / "backups"))).resolve()
+    return Path(path).resolve().is_relative_to(base)
+
+
 def send(token: str, chat_id: str, text: str) -> None:
     """Один POST. Ошибку телеграма не глотаем: cron пишет stderr в лог, и это
     единственный способ узнать, что напоминания перестали доходить.
@@ -78,6 +86,9 @@ def send(token: str, chat_id: str, text: str) -> None:
                 raise last_err
                 
     for mf in media_files:
+        if not media_allowed(mf):
+            print(f"MEDIA вне каталога бэкапов отклонён: {mf}", file=sys.stderr)
+            continue
         if not os.path.exists(mf):
             print(f"Файл {mf} не найден", file=sys.stderr)
             continue

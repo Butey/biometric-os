@@ -53,6 +53,7 @@ except ImportError:
 
 from health_core.environment import load_env_file          # тот же .env, что у панели — второй читалки не заводим
 from bot import council, history, knowledge, llm, registry
+from plugin.tools import UPLOAD_DIR_PREFIX
 from health_core import config
 from health_core.config import load as load_config
 from health_core.report import morning_checklist, weight_trend_line
@@ -87,7 +88,7 @@ ADMIN_COMMANDS = {
     "deny": "Отклонить заявку: /deny <tg_id>",
     "revoke": "Отозвать доступ: /revoke <tg_id>",
 }
-_ADMIN_ONLY_SLASH = {"users", "mode"}
+_ADMIN_ONLY_SLASH = {"users", "mode", "importdata"}
 
 
 def menu_commands(admin: bool) -> list[BotCommand]:
@@ -1445,7 +1446,7 @@ async def _handle_document(message: Message, uid: str) -> None:
     filename = Path(doc.file_name or "uploaded_file").name or "uploaded_file"
     log.info("получен файл %s (%d байт) от user %s", filename, doc.file_size or 0, uid)
     
-    with tempfile.TemporaryDirectory() as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix=UPLOAD_DIR_PREFIX) as tmp_dir:
         tmp_path = Path(tmp_dir) / filename
         await message.bot.download(doc, destination=tmp_path)
         

@@ -220,5 +220,14 @@ try:
 finally:
     urllib.request.urlopen = orig_urlopen
 
+# --- I: MEDIA только из каталога бэкапов (текст консилиума от LLM идёт через send) ---
+with tempfile.TemporaryDirectory() as _bk:
+    os.environ["HEALTH_BACKUP_DIR"] = _bk
+    assert notify.media_allowed(os.path.join(_bk, "health_2026-12-10.db"))
+    assert not notify.media_allowed(os.path.join(_bk, "..", ".env"))
+    assert not notify.media_allowed(str(Path(notify.ROOT) / ".env"))
+    os.environ.pop("HEALTH_BACKUP_DIR")
+print("OK: MEDIA вне каталога бэкапов не отправляется")
+
 os.unlink(_tmp_db.name)
 print("ВСЕ ПРОВЕРКИ ПРОШЛИ")

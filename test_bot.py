@@ -361,6 +361,25 @@ def test_telegram_menu():
     assert {"model", "approve", "deny", "revoke", "access", "users", "mode"} <= admin
     assert not {"model", "approve", "deny", "revoke", "access", "users", "mode"} & user, "админские команды в меню пользователя"
     assert {"new", "help", "status", "week", "wipe", "export"} <= user
+    assert "importdata" not in user
+
+
+def test_import_path_confined():
+    from plugin import tools
+    secret = Path(_TMP) / "health.db"
+    registry.set_caller("111")
+    try:
+        for p in (str(secret), "gdrive:Health/backup.db", "/etc/passwd"):
+            out = json.loads(registry.dispatch("import_scale_export", {"file_path": p}))
+            assert "только администратору" in out.get("error", ""), (p, out)
+        assert "только администратору" in tools.cmd_importdata(str(secret))
+        with tempfile.TemporaryDirectory(prefix=tools.UPLOAD_DIR_PREFIX) as d:
+            assert tools._import_path_allowed(str(Path(d) / "export.csv"))
+            assert not tools._import_path_allowed(str(Path(d) / ".." / "health.db"))
+        registry.set_caller("900000001")
+        assert tools._import_path_allowed(str(secret)) and tools._import_path_allowed("gdrive:x.csv")
+    finally:
+        registry.set_caller("111")
 
 
 def test_personal_knowledge_isolated():
@@ -967,10 +986,22 @@ def test_pharma_dose_ladder_bounds():
             "unit": "mg", "route": "injection",
         }))
         assert "error" in r, f"старт терапии с 12.5 без by_doctor должен быть ошибкой: {r}"
-        r = json.loads(main.dispatch("pharma", {
-            "action": "schedule", "substance": "Тирзепатид", "dose": 12.5,
-            "unit": "mg", "route": "injection", "by_doctor": True,
-        }))
+        # by_doctor ставит модель: строка "false" и флаг без слов человека о враче рамки не снимают
+        try:
+            for said, flag in (("поставь 12.5", True), (None, "false")):
+                config.set_user_text(said)
+                r = json.loads(main.dispatch("pharma", {
+                    "action": "schedule", "substance": "Тирзепатид", "dose": 12.5,
+                    "unit": "mg", "route": "injection", "by_doctor": flag,
+                }))
+                assert "error" in r, (said, flag, r)
+            config.set_user_text("эндокринолог назначил 12.5")
+            r = json.loads(main.dispatch("pharma", {
+                "action": "schedule", "substance": "Тирзепатид", "dose": 12.5,
+                "unit": "mg", "route": "injection", "by_doctor": True,
+            }))
+        finally:
+            config.set_user_text(None)
         assert "ok" in r, f"уже назначенная врачом доза должна приниматься с by_doctor: {r}"
 
         # Приём этой дозы 5 дней назад — с этой даты отсчитывается минимальный срок ступени.
