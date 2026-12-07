@@ -3572,6 +3572,22 @@ def test_import_tcx_local_time_and_scale_formats():
         shutil.rmtree(tmp_path, ignore_errors=True)
 
 
+def test_water_target_follows_current_weight():
+    """Старый снимок в user_targets не замораживает цель по воде."""
+    from health_core import config, report
+    _water_user(7808)
+    conn = connect()
+    try:
+        conn.execute("INSERT INTO user_targets(user_id, valid_from, water_ml) VALUES (7808, '2026-01-01', 9999)")
+        conn.commit()
+        assert report._water_target_ml(conn, 7808) == config.targets_for(conn, 7808)["water_ml"] != 9999
+    finally:
+        conn.execute("DELETE FROM user_targets WHERE user_id=7808")
+        conn.commit()
+        conn.close()
+        _water_rows(7808)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

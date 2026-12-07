@@ -1476,7 +1476,6 @@ if __name__ == "__main__":
             add_metric(u4, 0, 121.8, None, hour=7)
             today = user_today(conn, u4)
             conn.execute("INSERT INTO daily_targets(user_id, date, kcal_target) VALUES (?,?,?)", (u4, today, 2209))
-            conn.execute("INSERT INTO user_targets(user_id, valid_from, water_ml) VALUES (?,?,?)", (u4, today, 3000))
             conn.execute("INSERT INTO food_log(user_id, eaten_at) VALUES (?, ?)", (u4, f"{today} 08:00:00"))
             flid = conn.execute("SELECT last_insert_rowid() id").fetchone()["id"]
             conn.execute("INSERT INTO food_items(food_log_id, kcal, protein_g, fat_g, carbs_g) VALUES (?,?,?,?,?)",
@@ -1492,7 +1491,7 @@ if __name__ == "__main__":
             print(bar)
             pattern = (
                 r"^Сегодня \d{2}\.\d{2}, \d{2}:\d{2}\. Вес 121\.8 \(утро, 07:00\)\. Цель \d+ ккал\.\n"
-                r"По записям: съедено 1180 / Б 96 / Ж 41 / У 58\. Записано воды 1\.9 / 3\.0 л\.\n"
+                r"По записям: съедено 1180 / Б 96 / Ж 41 / У 58\. Записано воды 1\.9 / \d+\.\d л\.\n"
                 r".*Активных алертов.*\.\n"
                 r"Тренд 7 дней: −1\.2 кг\. Ближайшая веха 110 кг, осталось 11\.8\.$"
             )
@@ -1537,7 +1536,6 @@ if __name__ == "__main__":
             add_metric(u8, 0, 115.0, 76.5)
             today = user_today(conn, u8)
             conn.execute("INSERT INTO daily_targets(user_id, date, kcal_target) VALUES (?,?,?)", (u8, today, 2200))
-            conn.execute("INSERT INTO user_targets(user_id, valid_from, water_ml) VALUES (?,?,?)", (u8, today, 3000))
             conn.execute("INSERT INTO food_log(user_id, eaten_at) VALUES (?, ?)", (u8, f"{today} 08:00:00"))
             flid8 = conn.execute("SELECT last_insert_rowid() id").fetchone()["id"]
             conn.execute("INSERT INTO food_items(food_log_id, kcal, protein_g, fat_g, carbs_g) VALUES (?,?,?,?,?)",

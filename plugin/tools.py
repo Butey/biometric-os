@@ -5493,19 +5493,8 @@ def handle_register_user(params: dict) -> str:
         conn.close()
         return json.dumps({"error": "register_user: write did not persist"}, ensure_ascii=False)
     user_id = user_row["id"]
-
-    # Seed user_targets via config.targets_for()
+    # Цели только показываем: снимок в user_targets застывал на весе дня регистрации.
     targets = config.targets_for(conn, user_id)
-
-    if targets:
-        today = _today_iso()
-        conn.execute(
-            "INSERT OR IGNORE INTO user_targets(user_id, valid_from, protein_g, water_ml) "
-            "VALUES (?, ?, ?, ?)",
-            (user_id, today, targets.get("protein_g"), targets.get("water_ml")),
-        )
-        conn.commit()
-
     conn.close()
 
     return json.dumps(
