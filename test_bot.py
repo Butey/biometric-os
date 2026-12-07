@@ -1979,6 +1979,53 @@ def test_food_rewrite_keeps_meal_time():
     assert gone["eaten_at"] == at + ":00" and "names" in gone["note"], gone
 
 
+def test_impossible_numbers_rejected():
+    """NaN, отрицательные и нереальные значения от модели не пишутся."""
+    _water_user(7805)
+    item = {"name": "Каша", "kcal": 100, "protein_g": 3, "fat_g": 2, "carbs_g": 18}
+    try:
+        for tool, args in (("log_water", {"ml": "nan"}), ("log_water", {"ml": 9000}),
+                           ("log_glucose", {"mmol_l": 95}), ("log_weight", {"weight_kg": 1050}),
+                           ("log_weight", {"weight_kg": "inf"}),
+                           ("log_food", {"items": [{**item, "grams": -200}]}),
+                           ("log_food", {"items": [{**item, "grams": 1e9}]})):
+            out = json.loads(registry.dispatch(tool, args))
+            assert "error" in out, (tool, args, out)
+        conn = connect()
+        for t in ("water_log", "glucose_log", "body_metrics", "food_log"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {t} WHERE user_id=7805").fetchone()[0] == 0, t
+        conn.close()
+    finally:
+        _water_rows(7805)
+
+
+def test_food_delete_names_string_and_bool_strings():
+    """names строкой удаляет одну позицию, а не всё с буквой «о»; "false" не стирает день воды."""
+    _water_user(7804)
+    base = {"grams": 100, "kcal": 100, "protein_g": 5, "fat_g": 5, "carbs_g": 5}
+    try:
+        log = json.loads(registry.dispatch("log_food", {"items": [
+            {"name": "Яйцо", **base}, {"name": "Хлеб бородинский", **base}]}))
+        out = json.loads(registry.dispatch("log_food", {
+            "action": "delete", "food_log_id": log["food_log_id"], "names": "Яйцо"}))
+        assert [d["name"] for d in out["deleted"]] == ["Яйцо"], out
+        registry.dispatch("log_water", {"ml": 300})
+        registry.dispatch("log_water", {"ml": 200})
+        registry.dispatch("log_water", {"action": "delete", "clear_day": "false"})  # только последняя
+        conn = connect()
+        assert conn.execute("SELECT COUNT(*) FROM food_items fi JOIN food_log fl ON fl.id=fi.food_log_id "
+                            "WHERE fl.user_id=7804").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM water_log WHERE user_id=7804").fetchone()[0] == 1
+        conn.close()
+    finally:
+        conn = connect()
+        conn.execute("DELETE FROM food_items WHERE food_log_id IN (SELECT id FROM food_log WHERE user_id=7804)")
+        conn.execute("DELETE FROM food_log WHERE user_id=7804")
+        conn.commit()
+        conn.close()
+        _water_rows(7804)
+
+
 def test_med_past_weekday_keeps_event_date_and_requires_at():
     """Сообщённый в среду воскресный укол сохраняет дату события и одну дозу запаса."""
     from datetime import datetime
@@ -2012,6 +2059,16 @@ def test_med_past_weekday_keeps_event_date_and_requires_at():
         conn.close()
         assert row["at"] == "2026-11-01 22:00:00"
         assert sched["next_at"] == "2026-11-08 22:00:00" and sched["stock_doses"] == 2, dict(sched)
+        # повтор того же укола в тот же день не пишется и не списывает запас второй раз
+        config.set_user_text("запиши укол 01.11 в 23:30")
+        again = json.loads(registry.dispatch("log_med", {**args, "at": "2026-11-01 23:30:00"}))
+        assert "error" in again and again.get("med_id"), again
+        dele = json.loads(registry.dispatch("log_med", {"action": "delete", "med_id": again["med_id"]}))
+        assert dele.get("stock_restored") is True, dele
+        conn = connect()
+        assert conn.execute("SELECT COUNT(*) FROM med_log WHERE user_id=?", (uid,)).fetchone()[0] == 0
+        assert conn.execute("SELECT stock_doses FROM med_schedule WHERE user_id=?", (uid,)).fetchone()[0] == 3
+        conn.close()
     finally:
         config.set_user_text(None)
         conn = connect()

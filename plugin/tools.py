@@ -319,9 +319,12 @@ def _as_float(name: str, value) -> float:
     арифметическом использовании (delta, тренд), уже после того как строка
     записана. Гейт — здесь, до INSERT."""
     try:
-        return float(value)
+        f = float(value)
     except (TypeError, ValueError):
         raise ValueError(f"{name} должен быть числом, получено {value!r}")
+    if not math.isfinite(f):  # float("nan") проходил все проверки < 0 и > потолка
+        raise ValueError(f"{name} должен быть конечным числом, получено {value!r}")
+    return f
 
 
 _DEFAULT_MAX_ITEM_KCAL = 1200
@@ -464,9 +467,11 @@ def _delete_food(conn, user_id: int, params: dict) -> str:
     existing = conn.execute(
         "SELECT id, name, grams, kcal FROM food_items WHERE food_log_id=?", (log_id,)).fetchall()
     names = params.get("names") or []
+    if isinstance(names, str):  # строка "Яйцо" итерировалась по буквам и удаляла всё с «о»
+        names = [names]
 
     if names:
-        wanted = [n.strip().lower() for n in names if str(n).strip()]
+        wanted = [str(n).strip().lower() for n in names if str(n).strip()]
         doomed = [r for r in existing
                   if any(w in (r["name"] or "").lower() for w in wanted)]
         if not doomed:
@@ -681,13 +686,15 @@ def handle_log_food(params: dict) -> str:
     # per_100g и прямых чисел от модели.
     _neg = []
     for i in items:
-        bad_fields = [f for f in (*_MACRO_FIELDS, "fiber_g") if (i.get(f) or 0) < 0]
+        bad_fields = [f for f in (*_MACRO_FIELDS, "fiber_g", "grams")
+                      if not math.isfinite(i.get(f) or 0) or (i.get(f) or 0) < 0
+                      or (f == "grams" and (i.get(f) or 0) > 5000)]  # 5 кг в одной позиции - описка
         if bad_fields:
             _neg.append(f"{i.get('name') or '?'} ({', '.join(bad_fields)})")
     if _neg:
         conn.close()
         return json.dumps(
-            {"error": f"Отрицательные значения у позиций: {'; '.join(_neg)}."},
+            {"error": f"Отрицательные или невозможные значения у позиций: {'; '.join(_neg)}."},
             ensure_ascii=False)
     # Клетчатка — оценка модели (её просят ставить всегда), поэтому нужен потолок:
     # 100 г клетчатки в одной позиции не бывает даже у отрубей, это описка в разряде.
@@ -1013,7 +1020,7 @@ def handle_log_water(params: dict) -> str:
     # ── Удаление ошибочной записи воды ──
     if action == "delete":
         date_str = params.get("date") or _today_iso()
-        clear_day = bool(params.get("clear_day"))
+        clear_day = params.get("clear_day") is True  # bool("false") стирал день воды
         water_id = params.get("water_id")
 
         if clear_day:
@@ -1077,10 +1084,13 @@ def handle_log_water(params: dict) -> str:
     # суточную сумму и выглядят как выполненное действие. В базе уже лежала
     # строка на 0.0 мл, попавшая туда молча.
     try:
-        ml = float(ml)
-    except (TypeError, ValueError):
+        ml = _as_float("ml", ml)
+    except ValueError:
         conn.close()
         return json.dumps({"error": "Нужен объём в мл числом"}, ensure_ascii=False)
+    if ml > 5000:  # больше 5 л одной записью не выпивают: описка в разряде или литры вместо мл
+        conn.close()
+        return json.dumps({"error": f"{ml:g} мл одной записью - уточни объём"}, ensure_ascii=False)
     if ml <= 0:
         conn.close()
         return json.dumps({"error": f"Объём должен быть больше нуля, получено {ml:g}"},
@@ -1381,6 +1391,9 @@ def handle_log_glucose(params: dict) -> str:
         # невозможен, точно не значение, которое хотели записать.
         conn.close()
         return json.dumps({"error": f"mmol_l должен быть больше нуля, получено {mmol_l:g}"}, ensure_ascii=False)
+    if mmol_l > 40:  # выше 40 ммоль/л глюкометр не меряет: это мг/дл или описка
+        conn.close()
+        return json.dumps({"error": f"{mmol_l:g} ммоль/л невозможно: если это мг/дл, раздели на 18"}, ensure_ascii=False)
 
     # Normalize timestamp
     if "T" in at and at.count(":") == 1:
@@ -1870,6 +1883,9 @@ def handle_log_weight(params: dict) -> str:
         # пропуска поля. 0 кг тут же ушёл бы в BMR/дельту/прогноз/вехи.
         conn.close()
         return json.dumps({"error": f"weight_kg должен быть больше нуля, получено {weight_kg:g}"}, ensure_ascii=False)
+    if weight_kg > 400:  # вес идёт в BMR, тренд и вехи: описка в разряде портит всё сразу
+        conn.close()
+        return json.dumps({"error": f"weight_kg {weight_kg:g} невозможен, уточни вес"}, ensure_ascii=False)
 
     # Normalize timestamp
     if "T" in measured_at and measured_at.count(":") == 1:
@@ -2189,12 +2205,22 @@ def handle_log_med(params: dict) -> str:
                 conn.close()
                 return json.dumps({"error": f"Записи #{record_id} нет"}, ensure_ascii=False)
 
+        # Последний приём списал дозу из запаса - удаление её возвращает. next_at не трогаем:
+        # из записи не восстановить, был ли он сдвинут; это видно в pharma status.
+        latest = conn.execute(
+            "SELECT 1 FROM med_log WHERE user_id=? AND substance=? AND id<>? AND at>?",
+            (user_id, row["substance"], record_id, row["at"])).fetchone() is None
         conn.execute("DELETE FROM med_log WHERE id=? AND user_id=?", (record_id, user_id))
+        restored = latest and conn.execute(
+            "UPDATE med_schedule SET stock_doses=stock_doses+1, updated_at=? "
+            "WHERE user_id=? AND substance=? AND stock_doses IS NOT NULL",
+            (_now_iso(), user_id, row["substance"])).rowcount > 0
         conn.commit()
         conn.close()
         return json.dumps({
             "deleted": {"med_id": record_id, "substance": row["substance"], "dose": row["dose"], "at": row["at"]},
-            "id": record_id,
+            "id": record_id, "stock_restored": restored,
+            "note": "Дата следующего приёма не пересчитана: проверь pharma status.",
         }, ensure_ascii=False)
 
     # Бренд и МНН — один препарат: без сведения имени доза, записанная как
@@ -2259,14 +2285,30 @@ def handle_log_med(params: dict) -> str:
         conn.close()
         raise ValueError(f"unit должен быть одним из {sorted(_MED_UNITS)}, получено {unit!r}")
 
-    # Insert med log
+    # Повтор того же вызова моделью (или «запиши укол» второй раз) писал второй приём и
+    # второй раз списывал дозу из запаса. По расписанию раз в N>=1 дней - один приём в день,
+    # прочее (инсулин несколько раз в день) - дубль только в ту же минуту.
+    daily_max = conn.execute(
+        "SELECT 1 FROM med_schedule WHERE user_id=? AND substance=? AND every_days>=1",
+        (user_id, drug)).fetchone() is not None
+    same = "date(at)=date(?)" if daily_max else "abs(julianday(at)-julianday(?)) < 1.0/1440"
+    duplicate = conn.execute(
+        f"SELECT id, at FROM med_log WHERE user_id=? AND substance=? AND {same}", (user_id, drug, at),
+    ).fetchone()
+    if duplicate:
+        conn.close()
+        return json.dumps({"error": (
+            f"Приём {drug} на {duplicate['at']} уже записан (#{duplicate['id']}), второй раз не пишу. "
+            "Если ошиблись датой - log_med action=update с этим med_id."), "med_id": duplicate["id"]},
+            ensure_ascii=False)
+
+    # Insert med log; коммит ниже вместе с расписанием: приём без списания из запаса не остаётся
     cur = conn.execute(
         "INSERT INTO med_log(user_id, at, substance, dose, route, unit, site, notes) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (user_id, at, drug, dose, route, unit, site, notes),
     )
     med_id = cur.lastrowid
-    conn.commit()
 
     # Есть расписание по этому препарату — списываем дозу из остатка и двигаем
     # следующую дозу на каденцию. «Учёт остатков»: факт приёма уменьшает запас.
@@ -2292,12 +2334,12 @@ def handle_log_med(params: dict) -> str:
                     new_next = _advance_next(new_next, sched["every_days"])
             conn.execute("UPDATE med_schedule SET stock_doses=?, next_at=?, updated_at=? WHERE id=?",
                          (new_stock, new_next, _now_iso(), sched["id"]))
-            conn.commit()
         # Фактический приём записывается всегда; несовпадение с расписанием —
         # просто пометка в ответе, не отказ (docs/adr/0002).
         actual = _dose_num(dose)
         if sched["dose"] is not None and actual is not None and abs(actual - sched["dose"]) > 1e-6:
             dose_differs = True
+    conn.commit()
 
     # Check guards and record alerts
     alerts = record(conn, user_id, check_all(conn, user_id))
@@ -4500,7 +4542,7 @@ def handle_plan_day(params: dict) -> str:
 
     if action in ("delete", "remove", "clear"):
         from health_core.plans import delete_plan_day
-        clear_all = bool(params.get("all"))
+        clear_all = params.get("all") is True  # bool("false") удалял все планы
         date_to_del = None if clear_all else ds
         kind_to_del = None if clear_all and params.get("kind") is None else kind
         count = delete_plan_day(conn, user_id, date_to_del, kind_to_del)
@@ -4560,7 +4602,7 @@ def handle_forecast(params: dict) -> str:
         target = float(target) if target else None
         deadline = params.get("deadline") or None
         target_kcal = params.get("target_kcal") or intake
-        apply = bool(params.get("apply", False))
+        apply = params.get("apply") is True
         res = _fc.calibrate(
             conn, user_id, target_kg=target, deadline=deadline,
             target_kcal=target_kcal, apply=apply

@@ -809,13 +809,26 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
         if force and not any((t.get("function") or {}).get("name") == force for t in tools):
             force = None
         try:
-            message = await chat(session, messages, tools, providers, timeout_s=timeout_s, force_tool=force)
-        except RuntimeError:
-            if not force:
+            try:
+                message = await chat(session, messages, tools, providers, timeout_s=timeout_s, force_tool=force)
+            except RuntimeError:
+                if not force:
+                    raise
+                # провайдер отверг принудительный tool_choice: лучше обычный запрос, чем сорванный ход
+                log.warning("принудительный вызов %s отвергнут, повтор без принуждения", force)
+                message = await chat(session, messages, tools, providers, timeout_s=timeout_s)
+        except RuntimeError as e:
+            if not wrote:
                 raise
-            # провайдер отверг принудительный tool_choice: лучше обычный запрос, чем сорванный ход
-            log.warning("принудительный вызов %s отвергнут, повтор без принуждения", force)
-            message = await chat(session, messages, tools, providers, timeout_s=timeout_s)
+            # Записи хода уже в базе. Без них в истории человек повторяет сообщение, и всё
+            # пишется второй раз: ход сохраняем с результатами инструментов и честным итогом.
+            log.error("модель недоступна после записи в этом ходе: %s", e)
+            answer = "\n".join(["Модель сейчас недоступна, но записи этого сообщения уже в базе - повторять его не нужно."]
+                               + receipts + ([day_line] if day_line else []))
+            if nudge is not None:
+                messages = [m for m in messages if m is not nudge]
+            messages.append({"role": "assistant", "content": answer})
+            return answer, messages
         force = None
         messages.append(clean_message(message))  # reasoning и пр. в историю не тащим
 
@@ -1260,6 +1273,20 @@ if __name__ == "__main__":
                 _, msgs = await run_loop(session, [{"role": "user", "content": "привет"}], [{"type": "function"}],
                                          PROVIDERS, lambda n, a: order.append(n) or json.dumps({"tool": n}))
             assert order == ["log_water", "log_food"], order
+            # запись прошла, потом легли все модели: ход сохраняется, повтор сообщения не нужен
+            _KEY_STATES.clear()
+            first = [True]
+
+            async def _post_then_down(session, url, headers, payload, timeout_s=None):
+                if first.pop() if first else False:
+                    return 200, {"choices": [{"message": _msg(content=None, tool_calls=[tc_food])}]}
+                return 500, {"error": "down"}
+
+            with patch(__name__ + "._post", _post_then_down):
+                text_d, msgs_d = await run_loop(session, [{"role": "user", "content": "съела омлет"}],
+                                                [{"type": "function"}], PROVIDERS, lambda n, a: '{"food_log_id": 9}')
+            assert "уже в базе" in text_d and [m["role"] for m in msgs_d][-2:] == ["tool", "assistant"], msgs_d
+            _KEY_STATES.clear()
             assert {m["tool_call_id"]: m["content"] for m in msgs if m["role"] == "tool"} == {
                 "c_f": '{"tool": "log_food"}', "c_w": '{"tool": "log_water"}'}, msgs
             print("OK: 6f) отчёт о еде без log_food: повтор, затем честная пометка; вопрос/отказ не трогаем")
