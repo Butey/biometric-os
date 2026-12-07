@@ -93,8 +93,19 @@ _TZ: ContextVar[str | None] = ContextVar("health_user_tz", default=None)
 _USER_TEXT: ContextVar[str | None] = ContextVar("health_user_text", default=None)
 
 
+# Времена приёмов, из которых в этом ходе удаляли: перезапись обязана их сохранить.
+# Список, а не значение: хендлеры в потоке получают копию контекста, но тот же объект.
+_EDITED_MEALS: ContextVar[list | None] = ContextVar("health_edited_meals", default=None)
+
+
 def set_user_text(text: str | None) -> None:
     _USER_TEXT.set(text)
+    _EDITED_MEALS.set([])
+
+
+def edited_meals() -> list:
+    meals = _EDITED_MEALS.get()
+    return [] if meals is None else meals  # `or []` подменил бы пустой список хода новым
 
 
 def user_text() -> str | None:

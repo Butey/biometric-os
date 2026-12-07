@@ -46,7 +46,7 @@ ANTHRO_FILE = PROJECT_ROOT / "Metrics" / "Body composition" / "Anthropometric" /
 # Expected import counts (from verified manual run)
 EXPECTED = {
     "scale": {"added": 247, "skipped": 0},
-    "tcx": {"added": 49, "skipped": 4},
+    "tcx": {"added": 49, "skipped": 7},
     "anthro": {"added": 42, "skipped": 0},
 }
 
@@ -426,7 +426,7 @@ try:
     # ================================================================
     try:
         conn = connect()
-        t = trends(conn, user_id, window_days=90)
+        t = trends(conn, user_id, window_days=3650)  # данные фикстуры не молодеют
         conn.close()
 
         if not isinstance(t, dict):

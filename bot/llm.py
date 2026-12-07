@@ -752,6 +752,10 @@ def _receipt(name: str, args: dict | None, result: str) -> tuple[str | None, str
         return None, None
     if not isinstance(data, dict) or "error" in data:
         return None, None
+    if name == "log_food" and "deleted" in data:
+        gone = ", ".join(f"{i.get('name')} {i['grams']:g} г" if i.get("grams") else str(i.get("name"))
+                         for i in data["deleted"])
+        return f"Удалено из #{data.get('food_log_id')}: {gone}.", None
     if name == "log_food" and "food_log_id" in data:
         items = ", ".join(f"{i.get('name')} {round(float(i['kcal']))} ккал" if i.get("kcal") is not None
                           else str(i.get("name")) for i in data.get("items") or [])
@@ -849,7 +853,7 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 # Модель копирует квитанции из прошлых ответов с выдуманными числами: свои строки-квитанции убираем.
                 # В историю уходит ответ модели без квитанций, иначе она их имитирует снова.
                 messages[-1]["content"] = answer
-                body = re.sub(r"(?m)^\s*(?:Запись в журнале #|Вода #|По записям:).*\n?", "", answer).rstrip()
+                body = re.sub(r"(?m)^\s*(?:Запись в журнале #|Удалено из #|Вода #|По записям:).*\n?", "", answer).rstrip()
                 if day_line and water_day:
                     day_line = re.sub(r"Записано воды [\d.]+ / [\d.]+ л", f"Записано воды {water_day} л", day_line)
                 answer = body + "\n\n" + "\n".join(receipts + ([day_line] if day_line else []))
@@ -893,6 +897,9 @@ async def run_loop(session: aiohttp.ClientSession, messages: list[dict], tools: 
                 line, day = _receipt(name, args, results[-1])
                 if line:
                     receipts.append(line)
+                if name == "log_food" and args.get("action") == "delete":
+                    logged_food.clear()  # удалённое можно записать заново теми же аргументами
+                    day_line = None      # итог дня до удаления уже неверен
                 day_line = day or day_line
                 if name == "log_water" and line and (w := re.search(r"за день ([\d.]+ / [\d.]+) л", line)):
                     water_day = w[1]  # итог дня из log_food считался до этой воды
@@ -1297,6 +1304,27 @@ if __name__ == "__main__":
                 assert calls == ["log_food"] and text.count("Запись в журнале") == 1, (calls, text)
             print("OK: 6h) правила в результате не мешают разбору; ошибка не запись; дубль log_food подавлен")
 
+            # --- 6i. удаление видно человеку; после него та же запись исполняется заново ---
+            tc_del = {"id": "c_d", "type": "function", "function": {
+                "name": "log_food", "arguments": '{"action": "delete", "food_log_id": 479}'}}
+            del_res = json.dumps({"food_log_id": 479, "deleted": [{"name": "Сардина", "grams": 200.0}]},
+                                 ensure_ascii=False)
+            calls = []
+
+            def _edit(n, a):
+                calls.append(a.get("action") or "add")
+                return del_res if a.get("action") == "delete" else food_res
+
+            queue = [_resp(200, _msg(content=None, tool_calls=[tc_food])),
+                     _resp(200, _msg(content=None, tool_calls=[tc_del])),
+                     _resp(200, _msg(content=None, tool_calls=[tc_food2])), _resp(200, _msg(content="Исправил."))]
+            with patch(__name__ + "._post", _post_ok):
+                text, _ = await run_loop(session, [{"role": "user", "content": "поправь"}], [{"type": "function"}],
+                                         PROVIDERS, _edit)
+                assert calls == ["add", "delete", "add"], calls
+                assert "Удалено из #479: Сардина 200 г." in text, text
+            print("OK: 6i) удаление в квитанции; повторная запись после удаления не подавляется")
+
             # --- 7. reasoning с промежуточного хода tool_calls не протекает в
             # уведомление о пустом финальном ответе (утечка chain-of-thought) ---
             queue = [
@@ -1485,7 +1513,7 @@ if __name__ == "__main__":
                 assert json.loads(tool_msgs[3]) == {"error": "БД недоступна"}, tool_msgs[3]
             print("OK: 12) повтор упавшего вызова подавлен, модель получила пояснение с исходной ошибкой, ход завершён")
 
-            # --- 13. успешные (и saved+warning) повторы исполняются все ---
+            # --- 13. успешная (и saved+warning) запись воды в одном ходе не повторяется ---
             for ok_result in ({"ok": True}, {"saved": True, "warning": "частично"}):
                 queue = [
                     _resp(200, _msg(tool_calls=[_tcw(5, '{"ml": 250}'), _tcw(6, '{"ml": 250}')])),
@@ -1502,8 +1530,8 @@ if __name__ == "__main__":
                     text, msgs = await run_loop(session, [{"role": "user", "content": "выпил"}], [{"type": "function"}],
                                                  PROVIDERS, _dispatch_saves)
                     assert text == "записал", text
-                    assert len(ran) == 3, ran
-            print("OK: 13) одинаковые успешные вызовы (в том числе saved+warning) исполняются каждый раз")
+                    assert len(ran) == 1, ran
+            print("OK: 13) повтор успешной записи воды (в том числе saved+warning) подавлен")
 
             # --- 14. llm_calls: usage, фолбэк-модель, отсутствие usage, NULL-пользователь ---
             _plugin_tools._CALLER_FALLBACK.set("777")

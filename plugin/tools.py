@@ -487,6 +487,7 @@ def _delete_food(conn, user_id: int, params: dict) -> str:
     if not left:
         conn.execute("DELETE FROM food_log WHERE id=? AND user_id=?", (log_id, user_id))
     conn.commit()
+    config.edited_meals().append(row["eaten_at"] or "")
 
     date_str = (row["eaten_at"] or "")[:10] or _today_iso(conn, user_id)
     summary = day_summary(conn, user_id, date_str)
@@ -497,6 +498,9 @@ def _delete_food(conn, user_id: int, params: dict) -> str:
         "meal_removed": not left,
         "food_log_id": log_id,
         "date": date_str,
+        "eaten_at": row["eaten_at"],
+        "note": "Если это исправление, а не отмена: запиши заново ВСЕ удалённые позиции, которые человек "
+                "не просил убрать, с этим же eaten_at. Чтобы менять одну позицию, удаляй только её через names.",
         "kcal_now": round(summary["kcal_eaten"]),
         "protein_now": round(summary["protein_g"], 1),
     }, ensure_ascii=False)
@@ -515,7 +519,10 @@ def handle_log_food(params: dict) -> str:
     items = params.get("items") or []
     meal_slot = params.get("meal_slot")
 
-    raw_eaten = _drop_unnamed_ts(params.get("eaten_at"))
+    raw_eaten = params.get("eaten_at")
+    # Время приёма, который в этом ходе правят, - не выдумка модели, даже если человек его не повторил
+    if str(raw_eaten).replace("T", " ")[:16] not in {t[:16] for t in config.edited_meals()}:
+        raw_eaten = _drop_unnamed_ts(raw_eaten)
     if raw_eaten:
         cur_year = str(config.user_now(conn, user_id).year)
         if _year_is_stale(raw_eaten, _today_iso(conn, user_id)):
@@ -7819,7 +7826,7 @@ if __name__ == "__main__":
         # граммы и штуки вместе: ккал по граммам (150 г), из запаса ровно 3 штуки, а не 150 / 60 г = 2.5
         _eg = json.loads(handle_log_food({"user_id": p_uid, "meal_slot": "breakfast", "items": [
             {"name": "Яйца СВ XXL", "grams": 150, "pieces": 3, "per_100g": {"kcal": 157, "protein_g": 12.7, "fat_g": 11.5, "carbs_g": 0.7},
-             "source": "my_product"}]}))
+             "source": "label"}]}))
         assert _eg["pantry_deducted"][0]["took"] == 3 and _eg["pantry_deducted"][0]["left"] == 7, _eg
         assert round(conn.execute("SELECT kcal FROM food_items WHERE food_log_id=?", (_lid("breakfast"),)).fetchone()["kcal"]) == 236
         json.loads(handle_log_food({"user_id": p_uid, "action": "delete", "food_log_id": _lid("breakfast")}))

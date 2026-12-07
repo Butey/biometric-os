@@ -1103,6 +1103,11 @@ def test_log_watch_day_upsert_validate_autoraise_trends():
     def _dispatch_json(name, args):
         return json.loads(main.strip_tool_rules(main.dispatch(name, args)))
 
+    from unittest.mock import patch
+    from health_core import config
+    # даты ниже зашиты августом: без замороженного «сегодня» они выпадают из окна 90 дней
+    frozen = patch.object(config, 'user_today', return_value='2026-08-30')
+    frozen.start()
     registry.set_caller("996")
     conn = connect()
     migrate(conn)
@@ -1169,6 +1174,7 @@ def test_log_watch_day_upsert_validate_autoraise_trends():
         conn.execute("UPDATE users SET hr_max_bpm=210, hr_max_source='watch' WHERE id=996")
         conn.commit()
         # даты относительно сегодня: get_trends смотрит только последние 28 дней
+        frozen.stop()
         d1 = (_date.today() - _td(days=2)).isoformat()
         d2 = (_date.today() - _td(days=1)).isoformat()
         _dispatch_json("log_watch_day", {"days": [{"date": d1, "hr_min": 55, "hr_avg": 65, "hr_max": 100}]})
@@ -1181,6 +1187,7 @@ def test_log_watch_day_upsert_validate_autoraise_trends():
         assert "daily_watch" in trends, f"нет поля daily_watch в get_trends: {trends}"
         assert trends["daily_watch"] is not None and trends["daily_watch"]["coverage_days"] == 2, trends["daily_watch"]
     finally:
+        frozen.stop()
         conn.close()
 
 
@@ -1910,6 +1917,33 @@ def test_unnamed_time_ignores_model_at():
     _water_rows(7802)
     assert ats[0][:10] == config.local_today() and ats[0] != "2026-10-08 22:11:00", ats
     assert ats[1] == "2026-10-08 09:30:00", ats
+
+
+def test_food_rewrite_keeps_meal_time():
+    """Перезапись приёма (delete + add) без слов о времени: время удалённого приёма сохраняется."""
+    from health_core import config
+    _water_user(7803)
+    item = {"name": "Яйцо", "grams": 100, "kcal": 157, "protein_g": 13, "fat_g": 11, "carbs_g": 1}
+    at = config.local_today() + " 00:01"
+    try:
+        config.set_user_text(None)
+        first = json.loads(registry.dispatch("log_food", {"items": [dict(item)], "eaten_at": at}))
+        config.set_user_text("посчитай 3 яйца")
+        gone = json.loads(registry.dispatch("log_food", {"action": "delete", "food_log_id": first["food_log_id"]}))
+        again = json.loads(registry.dispatch("log_food", {"items": [dict(item)], "eaten_at": at}))
+        conn = connect()
+        got = conn.execute("SELECT eaten_at FROM food_log WHERE id=?", (again["food_log_id"],)).fetchone()[0]
+        conn.close()
+    finally:
+        config.set_user_text(None)
+        conn = connect()
+        conn.execute("DELETE FROM food_items WHERE food_log_id IN (SELECT id FROM food_log WHERE user_id=7803)")
+        conn.execute("DELETE FROM food_log WHERE user_id=7803")
+        conn.commit()
+        conn.close()
+        _water_rows(7803)
+    assert got == at + ":00", got
+    assert gone["eaten_at"] == at + ":00" and "names" in gone["note"], gone
 
 
 def test_med_past_weekday_keeps_event_date_and_requires_at():
